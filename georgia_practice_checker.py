@@ -16,6 +16,7 @@ import traceback
 from datetime import date, datetime, time as dtime, timedelta
 from email.mime.text import MIMEText
 from pathlib import Path
+from urllib.parse import unquote, urlparse
 
 import requests
 from bs4 import BeautifulSoup
@@ -43,6 +44,15 @@ PLAYGROUND_JOB_DETAIL_URL = (
     "https://recruiting.paylocity.com/recruiting/jobs/Details/{job_id}"
 )
 
+USPP_HOME_URL = "https://uspediatricpartners.com/"
+# USPP has no locations page; its homepage embeds a uMap (OpenStreetMap) of
+# offices. The map id is stable; its datalayer ids are discovered at runtime.
+USPP_MAP_ID = "1111188"
+USPP_MAP_URL = f"https://umap.openstreetmap.fr/en/map/uspp-map_{USPP_MAP_ID}"
+USPP_DATALAYER_URL = (
+    "https://umap.openstreetmap.fr/en/datalayer/" + USPP_MAP_ID + "/{layer_id}/"
+)
+
 
 def load_config():
     if not CONFIG_FILE.exists():
@@ -57,7 +67,8 @@ def load_previous_state():
     if STATE_FILE.exists():
         with open(STATE_FILE) as f:
             return json.load(f)
-    return {"playground": [], "zarminali": [], "playground_jobs_locations": []}
+    return {"playground": [], "zarminali": [], "playground_jobs_locations": [],
+            "uspp_brands": [], "uspp_map_locations": []}
 
 
 def save_state(state):
@@ -161,6 +172,90 @@ def scrape_zarminali_georgia():
     return location_names
 
 
+def _clean_uspp_brand(raw):
+    """Normalize a USPP brand identifier taken from a logo's alt/filename.
+
+    The homepage identifies brands only by logo images whose alt text is the
+    uploaded filename (e.g. "bright logo-334w", "Georgia Health Partners").
+    """
+    name = unquote(raw)
+    name = re.sub(r"\.(png|jpe?g|webp|svg|gif)$", "", name, flags=re.I)
+    name = re.sub(r"-\d+w$", "", name)  # HubSpot width suffix, e.g. "-334w"
+    name = re.sub(r"\b(logos?)\b", " ", name, flags=re.I)
+    name = re.sub(r"[\s_]+", " ", name).strip(" -_")
+    if name.islower():
+        name = name.title()
+    return name
+
+
+def scrape_uspp_georgia_brands():
+    """Scrape the USPP homepage for brands listed under Georgia.
+
+    The 'Our Locations' section has one box per state: an h5 'View Our Brands
+    in', an h2 with the state name, then one logo (sometimes linked) per brand.
+    """
+    resp = requests.get(USPP_HOME_URL, timeout=30)
+    resp.raise_for_status()
+    soup = BeautifulSoup(resp.text, "html.parser")
+
+    brands = []
+    for box in soup.find_all("div", class_="processcva_text"):
+        h5 = box.find("h5")
+        h2 = box.find("h2")
+        if not h5 or not h2:
+            continue
+        if "view our brands" not in h5.get_text(strip=True).lower():
+            continue
+        if h2.get_text(strip=True).lower() != "georgia":
+            continue
+        for img in box.find_all("img"):
+            raw = img.get("alt") or Path(urlparse(img.get("src", "")).path).name
+            name = _clean_uspp_brand(raw)
+            if name and name not in brands:
+                brands.append(name)
+    return brands
+
+
+def scrape_uspp_map_georgia():
+    """Scrape the USPP uMap for Georgia office pins.
+
+    Pin names are 'Brand - City' style; descriptions hold the street address
+    ('..., Atlanta, GA 30303 | +1 ...'), which is what we filter on. Datalayer
+    ids are read from the map page so layer changes don't break us.
+    """
+    resp = requests.get(USPP_MAP_URL, timeout=30)
+    resp.raise_for_status()
+    # The page embeds its settings as HTML-escaped JSON; datalayer ids are the
+    # only UUID-shaped "id" values in it.
+    layer_ids = []
+    for lid in re.findall(
+            r"&quot;id&quot;: ?&quot;([0-9a-f]{8}-[0-9a-f-]{27})&quot;",
+            resp.text):
+        if lid not in layer_ids:
+            layer_ids.append(lid)
+    if not layer_ids:
+        raise RuntimeError("USPP map page had no datalayer ids — layout changed?")
+
+    offices = set()
+    for lid in layer_ids:
+        lresp = requests.get(USPP_DATALAYER_URL.format(layer_id=lid), timeout=30)
+        lresp.raise_for_status()
+        for feature in lresp.json().get("features", []):
+            props = feature.get("properties", {})
+            name = (props.get("name") or "").strip()
+            desc = " ".join(
+                str(props.get(k) or "") for k in ("description", "desc", "cmt")
+            )
+            m = re.search(r",\s*([A-Za-z .'-]+),\s*GA\b", desc)
+            if m:
+                offices.add(f"{name} ({m.group(1).strip()}, GA)")
+            # Some pins have no description, and pin names carry the state
+            # without a comma (e.g. "Kidzcare ... - Burlington NC").
+            elif re.search(r"\bGA\b", name) or re.search(r"\bGA\s+\d{5}", desc):
+                offices.add(name)
+    return sorted(offices)
+
+
 def _fetch_job_brand(job_id):
     """Fetch a Paylocity job detail page and return the brand (`moduleName`).
 
@@ -229,8 +324,9 @@ def scrape_playground_jobs_georgia():
     return jobs
 
 
-def build_email(playground, zarminali, jobs,
-                new_playground, new_zarminali, new_site_locations):
+def build_email(playground, zarminali, jobs, uspp_brands, uspp_offices,
+                new_playground, new_zarminali, new_site_locations,
+                new_uspp_brands, new_uspp_offices):
     """Build the email body."""
     lines = []
     lines.append("Georgia Pediatric Practice Report")
@@ -238,7 +334,8 @@ def build_email(playground, zarminali, jobs,
     lines.append("")
 
     # New practice alerts
-    if new_playground or new_zarminali or new_site_locations:
+    if (new_playground or new_zarminali or new_site_locations
+            or new_uspp_brands or new_uspp_offices):
         lines.append("🔔 NEW PRACTICES DETECTED!")
         lines.append("-" * 30)
         if new_playground:
@@ -254,6 +351,14 @@ def build_email(playground, zarminali, jobs,
             for loc in new_site_locations:
                 tag = "  ★ [DE NOVO] " if "(De Novo)" in loc else "  ★ "
                 lines.append(f"{tag}{loc}")
+        if new_uspp_brands:
+            lines.append("New Georgia brands on US Pediatric Partners:")
+            for b in new_uspp_brands:
+                lines.append(f"  ★ {b}")
+        if new_uspp_offices:
+            lines.append("New GA offices on US Pediatric Partners map:")
+            for o in new_uspp_offices:
+                lines.append(f"  ★ {o}")
         lines.append("")
 
     lines.append("Current Georgia Practices — Playground Pediatrics")
@@ -270,6 +375,24 @@ def build_email(playground, zarminali, jobs,
     if zarminali:
         for z in zarminali:
             lines.append(f"  • {z}")
+    else:
+        lines.append("  (none found)")
+
+    lines.append("")
+    lines.append("Current Georgia Brands — US Pediatric Partners")
+    lines.append("-" * 30)
+    if uspp_brands:
+        for b in uspp_brands:
+            lines.append(f"  • {b}")
+    else:
+        lines.append("  (none found)")
+
+    lines.append("")
+    lines.append("Current Georgia Offices — US Pediatric Partners (location map)")
+    lines.append("-" * 30)
+    if uspp_offices:
+        for o in uspp_offices:
+            lines.append(f"  • {o}")
     else:
         lines.append("  (none found)")
 
@@ -296,6 +419,8 @@ def build_email(playground, zarminali, jobs,
     lines.append("  https://www.playgroundpediatrics.com/our-practices")
     lines.append("  https://zarminali.com/locations")
     lines.append(f"  {PLAYGROUND_JOBS_URL}")
+    lines.append(f"  {USPP_HOME_URL}")
+    lines.append(f"  {USPP_MAP_URL}")
 
     return "\n".join(lines)
 
@@ -464,6 +589,14 @@ def run_scanner(config, force=False):
         job_locations = sorted({j["location"] for j in jobs if j["location"]})
         print(f"  Found {len(jobs)} GA job(s) across {len(job_locations)} location(s)")
 
+        print("Scraping US Pediatric Partners (homepage brands)...")
+        uspp_brands = scrape_uspp_georgia_brands()
+        print(f"  Found {len(uspp_brands)} Georgia brand(s)")
+
+        print("Scraping US Pediatric Partners (location map)...")
+        uspp_offices = scrape_uspp_map_georgia()
+        print(f"  Found {len(uspp_offices)} Georgia office(s)")
+
         previous = load_previous_state()
         new_playground = [p for p in playground if p not in previous.get("playground", [])]
         new_zarminali = [z for z in zarminali if z not in previous.get("zarminali", [])]
@@ -484,17 +617,31 @@ def run_scanner(config, force=False):
             and (j["is_de_novo"] or (j["brand"] and j["brand"] not in known_brands))
         }) if jobs_previously_tracked else []
 
+        # Same first-tracking guard for the USPP keys: when the key is absent
+        # from saved state (first run after USPP was added to the scanner),
+        # don't flag every current entry as new.
+        new_uspp_brands = [
+            b for b in uspp_brands if b not in previous["uspp_brands"]
+        ] if "uspp_brands" in previous else []
+        new_uspp_offices = [
+            o for o in uspp_offices if o not in previous["uspp_map_locations"]
+        ] if "uspp_map_locations" in previous else []
+
         is_first_run = not STATE_FILE.exists()
 
         subject = "Georgia Pediatric Practice Report"
-        if not is_first_run and (new_playground or new_zarminali or new_site_locations):
+        if not is_first_run and (new_playground or new_zarminali
+                                 or new_site_locations
+                                 or new_uspp_brands or new_uspp_offices):
             subject = "🔔 New Georgia Practice Detected!"
 
         body = build_email(
-            playground, zarminali, jobs,
+            playground, zarminali, jobs, uspp_brands, uspp_offices,
             new_playground if not is_first_run else [],
             new_zarminali if not is_first_run else [],
             new_site_locations if not is_first_run else [],
+            new_uspp_brands if not is_first_run else [],
+            new_uspp_offices if not is_first_run else [],
         )
 
         print("Sending email...")
@@ -505,6 +652,8 @@ def run_scanner(config, force=False):
             "playground": playground,
             "zarminali": zarminali,
             "playground_jobs_locations": job_locations,
+            "uspp_brands": uspp_brands,
+            "uspp_map_locations": uspp_offices,
         })
         print("State saved.")
         HEARTBEAT_FILE.write_text(today.isoformat())

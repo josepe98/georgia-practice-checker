@@ -1,10 +1,11 @@
 # georgia-practice-checker
 
-A Python scraper that monitors Playground Pediatrics, Zarminali Pediatrics, and Playground recruiting activity for new Georgia practice locations and emails a weekly report.
+A Python scraper that monitors Playground Pediatrics, Zarminali Pediatrics, US Pediatric Partners, and Playground recruiting activity for new Georgia practice locations and emails a weekly report.
 
 ## What it does
 
 - Scrapes Playground Pediatrics and Zarminali locations pages for Georgia practices
+- Monitors US Pediatric Partners: Georgia brands on the homepage ("View Our Brands in" section) and Georgia office pins on their embedded uMap (OpenStreetMap) location map
 - Monitors Paylocity recruiting for Playground Management job postings in Georgia
 - Resolves practice brand from job detail pages to handle ambiguous location names
 - Compares against saved state to detect new practices and sites

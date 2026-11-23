@@ -1,21 +1,22 @@
 # Georgia Practice Checker — Requirements
 
 ## Purpose
-Monitor two pediatric practice websites for new Georgia locations and send a weekly email report. Alert immediately (via subject line) when a new practice is detected.
+Monitor pediatric practice group websites for new Georgia locations and send a weekly email report. Alert immediately (via subject line) when a new practice is detected.
 
 ## Functional Requirements
 
 1. **Scrape Playground Pediatrics** (`https://www.playgroundpediatrics.com/our-practices`) for Georgia practice names.
 2. **Scrape Zarminali** (`https://zarminali.com/locations`) for Georgia location names.
 3. **Monitor Paylocity recruiting** for Playground Management job postings to detect new Georgia sites. Resolve practice brand via job detail page to handle cases where `LocationName` is ambiguous (e.g., city/state instead of brand). Tag de novo sites.
-4. **Detect new practices and sites** by comparing current scrape results against previously saved state. For job-based detection, only flag as new if the site location is previously unseen AND either flagged as de novo OR the resolved brand is not already on the main practices page.
+3a. **Scrape US Pediatric Partners** (`https://uspediatricpartners.com/`) for Georgia presence, from two signals: (a) brand logos listed under Georgia in the homepage "View Our Brands in" section (brand names normalized from logo alt text/filenames), and (b) office pins with Georgia addresses on the embedded uMap location map (`https://umap.openstreetmap.fr/en/map/uspp-map_1111188` — datalayer ids discovered from the map page at runtime).
+4. **Detect new practices and sites** by comparing current scrape results against previously saved state. For job-based detection, only flag as new if the site location is previously unseen AND either flagged as de novo OR the resolved brand is not already on the main practices page. When a state key is missing from saved state (first run after a new source is added), treat that source as first-tracked and do not flag its current entries as new.
 5. **Send an email report** after every run containing:
-   - A new-practice alert section (if any new practices, locations, or sites were found and it is not the first run)
-   - The full current list of Georgia practices from both sites
+   - A new-practice alert section (if any new practices, locations, brands, or sites were found and it is not the first run)
+   - The full current list of Georgia practices/brands/offices from all monitored sites
    - A list of current Georgia job postings from Playlocity recruiting, grouped by brand and location
    - Source URLs
 6. **Email subject** should be `"Georgia Pediatric Practice Report"` normally, or `"🔔 New Georgia Practice Detected!"` when new entries are found.
-7. **Persist state** to `georgia_practices_state.json` after each run (including tracked job locations) so future runs can detect changes.
+7. **Persist state** to `georgia_practices_state.json` after each run (including tracked job locations, USPP brands, and USPP map locations) so future runs can detect changes.
 8. **Run weekly** — every Monday at 7:00 AM via macOS LaunchAgent.
 9. **Send an error alert email** to the admin if any unhandled exception prevents the main report email from firing. The error email must include the exception message and full stack trace.
 10. **Survive missed runs** — detect when a Monday run does not complete successfully (no heartbeat) and alert the admin after 07:45 Monday UTC if not already alerted for that week.
