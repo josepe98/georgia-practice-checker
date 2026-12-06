@@ -32,6 +32,10 @@ Python 3, `requests`, `beautifulsoup4`, SMTP, regex (for JSON extraction from em
    ```bash
    python3 georgia_practice_checker.py
    ```
+   
+   Flags:
+   - `--force` — Bypass duplicate-fire guard and send report even if already run today
+   - `--watchdog` — Run the missed-run detector (monitors for incomplete Monday runs)
 
 ## Schedule (macOS)
 
