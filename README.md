@@ -40,6 +40,8 @@ Python 3, `requests`, `beautifulsoup4`, SMTP, regex (for JSON extraction from em
 
 ## Schedule (macOS)
 
+The plists run the script with `/Users/erikjosephson/.venv/bin/python` (not the macOS system Python); edit that path if your interpreter lives elsewhere.
+
 Copy the included LaunchAgent plists to `~/Library/LaunchAgents/`:
 - `com.erikjosephson.georgiapracticechecker.plist` — Runs the scanner every Monday at 7:00 AM
 - `com.erikjosephson.georgiapracticechecker.watchdog.plist` — Monitors for missed runs (polls every 5 minutes)
