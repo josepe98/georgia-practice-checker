@@ -12,6 +12,7 @@ A Python scraper that monitors Playground Pediatrics, Zarminali Pediatrics, US P
 - Sends a formatted email report every Monday with current practices and open job postings
 - Highlights new additions with an alert in the subject line (`🔔 New Georgia Practice Detected!`)
 - Tags de novo practice sites when detected through recruiting
+- Scans each source independently: if one site fails or blocks the scraper, the others are still scanned and reported. The email is marked `⚠️ PARTIAL`, the failed source shows its last known list, and the run still counts as failed (no heartbeat, so the watchdog alerts)
 - Sends error alerts with stack traces if the script fails
 
 ## Stack
