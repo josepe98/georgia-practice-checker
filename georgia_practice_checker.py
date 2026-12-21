@@ -44,6 +44,23 @@ PLAYGROUND_JOB_DETAIL_URL = (
     "https://recruiting.paylocity.com/recruiting/jobs/Details/{job_id}"
 )
 
+# The five scans a run performs, keyed for failure tracking. Each can fail on
+# its own without stopping the others (see run_scanner).
+SOURCE_LABELS = {
+    "playground": "Playground Pediatrics",
+    "zarminali": "Zarminali",
+    "jobs": "Playground recruiting (Paylocity)",
+    "uspp_brands": "US Pediatric Partners (homepage brands)",
+    "uspp_offices": "US Pediatric Partners (location map)",
+}
+SOURCE_STATE_KEYS = {
+    "playground": "playground",
+    "zarminali": "zarminali",
+    "jobs": "playground_jobs_locations",
+    "uspp_brands": "uspp_brands",
+    "uspp_offices": "uspp_map_locations",
+}
+
 USPP_HOME_URL = "https://uspediatricpartners.com/"
 # USPP has no locations page; its homepage embeds a uMap (OpenStreetMap) of
 # offices. The map id is stable; its datalayer ids are discovered at runtime.
@@ -326,12 +343,28 @@ def scrape_playground_jobs_georgia():
 
 def build_email(playground, zarminali, jobs, uspp_brands, uspp_offices,
                 new_playground, new_zarminali, new_site_locations,
-                new_uspp_brands, new_uspp_offices):
-    """Build the email body."""
+                new_uspp_brands, new_uspp_offices, failed=None):
+    """Build the email body.
+
+    `failed` maps source key -> error text for sources whose scan failed this
+    run; their lists are the last known ones carried forward from saved state.
+    """
+    failed = failed or {}
+    stale = "  ⚠️ SCAN FAILED this run — last known list shown, not re-checked:"
     lines = []
     lines.append("Georgia Pediatric Practice Report")
     lines.append("=" * 40)
     lines.append("")
+
+    if failed:
+        lines.append(f"⚠️ PARTIAL REPORT — {len(failed)} of {len(SOURCE_LABELS)} "
+                     "sources could not be scanned")
+        lines.append("-" * 30)
+        for key, err in failed.items():
+            lines.append(f"  ✗ {SOURCE_LABELS[key]}: {err}")
+        lines.append("New practices at these sources would NOT be detected "
+                     "this run. Check them manually (links under Sources).")
+        lines.append("")
 
     # New practice alerts
     if (new_playground or new_zarminali or new_site_locations
@@ -363,6 +396,8 @@ def build_email(playground, zarminali, jobs, uspp_brands, uspp_offices,
 
     lines.append("Current Georgia Practices — Playground Pediatrics")
     lines.append("-" * 30)
+    if "playground" in failed:
+        lines.append(stale)
     if playground:
         for p in playground:
             lines.append(f"  • {p}")
@@ -372,6 +407,8 @@ def build_email(playground, zarminali, jobs, uspp_brands, uspp_offices,
 
     lines.append("Current Georgia Locations — Zarminali")
     lines.append("-" * 30)
+    if "zarminali" in failed:
+        lines.append(stale)
     if zarminali:
         for z in zarminali:
             lines.append(f"  • {z}")
@@ -381,6 +418,8 @@ def build_email(playground, zarminali, jobs, uspp_brands, uspp_offices,
     lines.append("")
     lines.append("Current Georgia Brands — US Pediatric Partners")
     lines.append("-" * 30)
+    if "uspp_brands" in failed:
+        lines.append(stale)
     if uspp_brands:
         for b in uspp_brands:
             lines.append(f"  • {b}")
@@ -390,6 +429,8 @@ def build_email(playground, zarminali, jobs, uspp_brands, uspp_offices,
     lines.append("")
     lines.append("Current Georgia Offices — US Pediatric Partners (location map)")
     lines.append("-" * 30)
+    if "uspp_offices" in failed:
+        lines.append(stale)
     if uspp_offices:
         for o in uspp_offices:
             lines.append(f"  • {o}")
@@ -399,7 +440,9 @@ def build_email(playground, zarminali, jobs, uspp_brands, uspp_offices,
     lines.append("")
     lines.append("Georgia Job Postings — Playground (Paylocity)")
     lines.append("-" * 30)
-    if jobs:
+    if "jobs" in failed:
+        lines.append("  ⚠️ SCAN FAILED this run — job postings not checked")
+    elif jobs:
         for j in jobs:
             tag = " [DE NOVO]" if j["is_de_novo"] else ""
             brand = j["brand"] or "?"
@@ -575,29 +618,72 @@ def run_scanner(config, force=False):
               "The watchdog will alert if this was the Monday run.")
         sys.exit(1)
 
+    failures = {}  # source key -> (label, exception, traceback text)
+
+    def attempt(key, fn):
+        """Run one scraper; a failure is recorded, never raised, so one
+        blocked or broken site can't stop the other sources being scanned."""
+        label = SOURCE_LABELS[key]
+        print(f"Scraping {label}...")
+        try:
+            return fn()
+        except Exception as exc:
+            print(f"  ERROR: {label} failed: {exc}")
+            failures[key] = (label, exc, traceback.format_exc())
+            return None
+
     try:
-        print("Scraping Playground Pediatrics...")
-        playground = scrape_playground_georgia()
-        print(f"  Found {len(playground)} Georgia practice(s)")
+        playground = attempt("playground", scrape_playground_georgia)
+        if playground is not None:
+            print(f"  Found {len(playground)} Georgia practice(s)")
 
-        print("Scraping Zarminali...")
-        zarminali = scrape_zarminali_georgia()
-        print(f"  Found {len(zarminali)} Georgia location(s)")
+        zarminali = attempt("zarminali", scrape_zarminali_georgia)
+        if zarminali is not None:
+            print(f"  Found {len(zarminali)} Georgia location(s)")
 
-        print("Scraping Playground recruiting (Paylocity)...")
-        jobs = scrape_playground_jobs_georgia()
-        job_locations = sorted({j["location"] for j in jobs if j["location"]})
-        print(f"  Found {len(jobs)} GA job(s) across {len(job_locations)} location(s)")
+        jobs = attempt("jobs", scrape_playground_jobs_georgia)
+        if jobs is not None:
+            job_locations = sorted({j["location"] for j in jobs if j["location"]})
+            print(f"  Found {len(jobs)} GA job(s) across {len(job_locations)} location(s)")
 
-        print("Scraping US Pediatric Partners (homepage brands)...")
-        uspp_brands = scrape_uspp_georgia_brands()
-        print(f"  Found {len(uspp_brands)} Georgia brand(s)")
+        uspp_brands = attempt("uspp_brands", scrape_uspp_georgia_brands)
+        if uspp_brands is not None:
+            print(f"  Found {len(uspp_brands)} Georgia brand(s)")
 
-        print("Scraping US Pediatric Partners (location map)...")
-        uspp_offices = scrape_uspp_map_georgia()
-        print(f"  Found {len(uspp_offices)} Georgia office(s)")
+        uspp_offices = attempt("uspp_offices", scrape_uspp_map_georgia)
+        if uspp_offices is not None:
+            print(f"  Found {len(uspp_offices)} Georgia office(s)")
+
+        failure_report = "\n\n".join(
+            f"--- {label} ---\n{exc}\n\n{tb}"
+            for label, exc, tb in failures.values()
+        )
+
+        if len(failures) == len(SOURCE_LABELS):
+            print("ERROR: every source failed — no report sent.")
+            send_error_email(
+                config, f"Every source failed; no report was sent.\n\n{failure_report}")
+            sys.exit(1)
 
         previous = load_previous_state()
+        is_first_run = not STATE_FILE.exists()
+
+        # A failed source carries its last known list forward: the report shows
+        # it (marked as stale), it yields no "new" detections this run, and the
+        # saved state is unchanged for it, so nothing is falsely flagged as new
+        # once the source recovers.
+        if playground is None:
+            playground = previous.get("playground", [])
+        if zarminali is None:
+            zarminali = previous.get("zarminali", [])
+        if jobs is None:
+            jobs = []
+            job_locations = previous.get("playground_jobs_locations", [])
+        if uspp_brands is None:
+            uspp_brands = previous.get("uspp_brands", [])
+        if uspp_offices is None:
+            uspp_offices = previous.get("uspp_map_locations", [])
+
         new_playground = [p for p in playground if p not in previous.get("playground", [])]
         new_zarminali = [z for z in zarminali if z not in previous.get("zarminali", [])]
         # Treat the jobs section as "first run" if its state key is missing — avoids
@@ -627,13 +713,14 @@ def run_scanner(config, force=False):
             o for o in uspp_offices if o not in previous["uspp_map_locations"]
         ] if "uspp_map_locations" in previous else []
 
-        is_first_run = not STATE_FILE.exists()
-
         subject = "Georgia Pediatric Practice Report"
         if not is_first_run and (new_playground or new_zarminali
                                  or new_site_locations
                                  or new_uspp_brands or new_uspp_offices):
             subject = "🔔 New Georgia Practice Detected!"
+        if failures:
+            subject = (f"⚠️ PARTIAL ({len(failures)} of {len(SOURCE_LABELS)} "
+                       f"sources failed) — {subject}")
 
         body = build_email(
             playground, zarminali, jobs, uspp_brands, uspp_offices,
@@ -642,20 +729,47 @@ def run_scanner(config, force=False):
             new_site_locations if not is_first_run else [],
             new_uspp_brands if not is_first_run else [],
             new_uspp_offices if not is_first_run else [],
+            failed={key: str(exc) for key, (_, exc, _) in failures.items()},
         )
 
         print("Sending email...")
         send_email(config, subject, body)
         print("Email sent.")
 
-        save_state({
-            "playground": playground,
-            "zarminali": zarminali,
-            "playground_jobs_locations": job_locations,
-            "uspp_brands": uspp_brands,
-            "uspp_map_locations": uspp_offices,
-        })
-        print("State saved.")
+        if failures and is_first_run:
+            # No earlier lists to carry forward: saving now would record the
+            # failed sources as empty and flag everything as new next run.
+            print("State NOT saved (first run with failed sources).")
+        else:
+            state = {
+                "playground": playground,
+                "zarminali": zarminali,
+                "playground_jobs_locations": job_locations,
+                "uspp_brands": uspp_brands,
+                "uspp_map_locations": uspp_offices,
+            }
+            # Never create a key for a failed source: a missing key is what
+            # triggers the first-tracking guards above.
+            for key in failures:
+                state_key = SOURCE_STATE_KEYS[key]
+                if state_key not in previous:
+                    del state[state_key]
+            save_state(state)
+            print("State saved.")
+
+        if failures:
+            # A partial run is not a success: no heartbeat, non-zero exit, and
+            # the admin gets the tracebacks. The watchdog will also alert.
+            names = ", ".join(label for label, _, _ in failures.values())
+            print(f"PARTIAL RUN: {len(failures)} of {len(SOURCE_LABELS)} "
+                  f"source(s) failed ({names}) — heartbeat NOT written.")
+            send_error_email(
+                config,
+                f"PARTIAL RUN: {len(failures)} of {len(SOURCE_LABELS)} source(s) "
+                f"failed ({names}). The report email was still sent for the "
+                f"other sources, with the failed ones marked.\n\n{failure_report}")
+            sys.exit(1)
+
         HEARTBEAT_FILE.write_text(today.isoformat())
     except Exception as exc:
         print(f"ERROR: {exc}")

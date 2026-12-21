@@ -20,6 +20,7 @@ Monitor pediatric practice group websites for new Georgia locations and send a w
 8. **Run weekly** — every Monday at 7:00 AM via macOS LaunchAgent.
 9. **Send an error alert email** to the admin if any unhandled exception prevents the main report email from firing. The error email must include the exception message and full stack trace.
 10. **Survive missed runs** — detect when a Monday run does not complete successfully (no heartbeat) and alert the admin after 07:45 Monday UTC if not already alerted for that week.
+11. **Isolate source failures** — a failure in one source must not stop the others being scanned. When some (not all) sources fail: send the report with the subject prefixed `⚠️ PARTIAL (N of 5 sources failed) — `, list the failed sources at the top, show each failed source's last known list marked as not re-checked, leave that source's saved state unchanged (so nothing is falsely flagged as new when it recovers), send the admin an error email with each traceback, do **not** write the heartbeat, and exit non-zero. When every source fails, send only the error email.
 
 ## Non-Functional Requirements
 
