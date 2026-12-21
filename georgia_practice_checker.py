@@ -143,13 +143,14 @@ def scrape_zarminali_georgia():
     page_text = soup.get_text()
     lines = [line.strip() for line in page_text.split("\n") if line.strip()]
 
-    # Lines to skip — not location names
-    SKIP_LINES = {
-        "Make an Appointment", "Book An Appointment",
+    # Lines to skip — button labels and badges, not location names. Compared
+    # case-insensitively: the site has varied the capitalisation of these.
+    SKIP_LINES = {s.lower() for s in (
+        "Make an Appointment", "Book An Appointment", "Book a Tour",
         "View Location", "Join Priority List", "Coming Soon",
         "Walk-ins welcome", "Offers Telehealth",
         "Primary Care", "Urgent Care", "Primary Care Urgent Care",
-    }
+    )}
 
     state_keywords = {
         "Alabama", "Alaska", "Arizona", "Arkansas", "California", "Colorado",
@@ -176,7 +177,7 @@ def scrape_zarminali_georgia():
             continue
         if line in state_keywords:
             break
-        if line in SKIP_LINES:
+        if line.lower() in SKIP_LINES:
             continue
         # Skip address lines (contain street/city/state abbreviations and digits)
         if re.search(r'\b(GA|Ave|Rd|St|Dr|Blvd|NE|NW|SE|SW)\b', line) and re.search(r'\d', line):
