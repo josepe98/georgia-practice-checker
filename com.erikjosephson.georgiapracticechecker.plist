@@ -7,7 +7,7 @@
 
     <key>ProgramArguments</key>
     <array>
-        <string>/usr/bin/python3</string>
+        <string>/Users/erikjosephson/.venv/bin/python</string>
         <string>/Users/erikjosephson/georgia-practice-checker/georgia_practice_checker.py</string>
     </array>
 
